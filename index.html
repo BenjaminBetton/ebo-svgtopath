@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Convertisseur SVG Path → EBO</title>
+<style>
+  body{font-family:system-ui,Segoe UI,Arial,sans-serif;max-width:980px;margin:32px auto;padding:0 18px;background:#f7f7f8;color:#191919}
+  h1{margin-bottom:8px} p{line-height:1.45}
+  .card{background:#fff;border:1px solid #ddd;border-radius:12px;padding:18px;margin:16px 0}
+  textarea,input{width:100%;box-sizing:border-box;font:14px Consolas,monospace;border:1px solid #bbb;border-radius:8px;padding:10px}
+  textarea{min-height:180px;resize:vertical}
+  .row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+  label{display:block;font-weight:600;margin-bottom:6px}
+  button{border:0;border-radius:8px;padding:11px 16px;font-weight:700;cursor:pointer;margin-right:8px}
+  .primary{background:#111;color:#fff}.secondary{background:#e8e8ea;color:#111}
+  #status{margin-top:10px;font-size:14px}
+  svg{width:220px;height:220px;border:1px dashed #bbb;background:#fff}
+  .preview{display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap}
+  @media(max-width:700px){.row{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<h1>Convertisseur SVG Path → EBO</h1>
+<p>Colle un SVG complet ou uniquement son Path Data. La sortie est normalisée, centrée et générée sur une seule ligne.</p>
+<p><a href="https://pictogrammers.com/library/mdi/" target="_blank" rel="noopener noreferrer">Bibliothèque d’icônes Material Design Icons (MDI)</a></p>
+
+<div class="card">
+  <label for="src">SVG ou Path Data</label>
+  <textarea id="src" placeholder='<svg viewBox="0 0 24 24"><path d="M...Z"/></svg> ou simplement M...Z'></textarea>
+</div>
+
+<div class="card">
+  <div style="margin-bottom:14px">
+    <button class="secondary" onclick="preset50()">Icône 50×50</button>
+    <button class="secondary" onclick="preset20()">Icône 20×20</button>
+  </div>
+  <div class="row">
+    <div><label>Centre X</label><input id="cx" type="number" step="0.1" value="35"></div>
+    <div><label>Centre Y</label><input id="cy" type="number" step="0.1" value="35"></div>
+    <div><label>Largeur max</label><input id="tw" type="number" step="0.1" value="30"></div>
+    <div><label>Hauteur max</label><input id="th" type="number" step="0.1" value="30"></div>
+  </div>
+  <p><label><input id="keepAspect" type="checkbox" checked style="width:auto"> Conserver les proportions</label></p>
+  <button class="primary" onclick="convert()">Convertir</button>
+  <button class="secondary" onclick="copyOut()">Copier le Path EBO</button>
+  <div id="status"></div>
+</div>
+
+<div class="card">
+  <label for="out">Path EBO — une seule ligne</label>
+  <textarea id="out" readonly></textarea>
+</div>
+
+<div class="card preview">
+  <div>
+    <strong>Aperçu</strong><br><br>
+    <svg viewBox="15 15 40 40">
+      <path id="previewPath" fill="currentColor"></path>
+      <circle cx="35" cy="35" r=".35" fill="red"></circle>
+    </svg>
+  </div>
+  <div>
+    <strong>Standard par défaut</strong>
+    <p>Centre : 35,35<br>Zone cible : 30 × 30<br>Repère visuel : X=20→50 et Y=20→50</p>
+  </div>
+</div>
+
+<script>
+const NS="http://www.w3.org/2000/svg";
+
+function extractPath(s){
+  s=s.trim();
+  if(!s) throw new Error("Aucune donnée.");
+  if(s.includes("<")){
+    const doc=new DOMParser().parseFromString(s,"image/svg+xml");
+    const paths=[...doc.querySelectorAll("path")];
+    if(!paths.length) throw new Error("Aucun élément <path> trouvé.");
+    return paths.map(p=>p.getAttribute("d")).filter(Boolean).join(" ");
+  }
+  const m=s.match(/d\s*=\s*["']([^"']+)["']/i);
+  return m ? m[1] : s;
+}
+
+function tokenize(d){
+  return d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) || [];
+}
+
+const argc={M:2,L:2,H:1,V:1,C:6,S:4,Q:4,T:2,A:7,Z:0};
+
+function parseToAbs(d){
+  const t=tokenize(d); let i=0, cmd=null, x=0,y=0,sx=0,sy=0;
+  let lastC=null,lastQ=null; const out=[];
+  function num(){ if(i>=t.length) throw Error("Path incomplet."); return +t[i++]; }
+  while(i<t.length){
+    if(/[a-zA-Z]/.test(t[i])) cmd=t[i++];
+    if(!cmd) throw Error("Commande SVG manquante.");
+    let up=cmd.toUpperCase(), rel=cmd!==up;
+    if(up==="Z"){ out.push({c:"Z"}); x=sx;y=sy; lastC=lastQ=null; cmd=null; continue; }
+    let first=true;
+    while(i<t.length && !/[a-zA-Z]/.test(t[i])){
+      if(up==="M"){
+        let nx=num(), ny=num(); if(rel){nx+=x;ny+=y}
+        x=nx;y=ny; if(first){out.push({c:"M",p:[x,y]});sx=x;sy=y;first=false}
+        else out.push({c:"L",p:[x,y]});
+        lastC=lastQ=null;
+      } else if(up==="L"){
+        let nx=num(),ny=num(); if(rel){nx+=x;ny+=y} x=nx;y=ny;out.push({c:"L",p:[x,y]});lastC=lastQ=null;
+      } else if(up==="H"){
+        let nx=num(); if(rel)nx+=x; x=nx;out.push({c:"L",p:[x,y]});lastC=lastQ=null;
+      } else if(up==="V"){
+        let ny=num(); if(rel)ny+=y; y=ny;out.push({c:"L",p:[x,y]});lastC=lastQ=null;
+      } else if(up==="C"){
+        let p=[num(),num(),num(),num(),num(),num()];
+        if(rel){for(let k=0;k<6;k+=2){p[k]+=x;p[k+1]+=y}}
+        out.push({c:"C",p}); x=p[4];y=p[5];lastC=[p[2],p[3]];lastQ=null;
+      } else if(up==="S"){
+        let p=[num(),num(),num(),num()];
+        if(rel){for(let k=0;k<4;k+=2){p[k]+=x;p[k+1]+=y}}
+        let c1=lastC?[2*x-lastC[0],2*y-lastC[1]]:[x,y];
+        out.push({c:"C",p:[c1[0],c1[1],p[0],p[1],p[2],p[3]]});
+        lastC=[p[0],p[1]]; x=p[2];y=p[3];lastQ=null;
+      } else if(up==="Q"){
+        let p=[num(),num(),num(),num()];
+        if(rel){for(let k=0;k<4;k+=2){p[k]+=x;p[k+1]+=y}}
+        let qx=p[0],qy=p[1],ex=p[2],ey=p[3];
+        let c1=[x+2/3*(qx-x),y+2/3*(qy-y)];
+        let c2=[ex+2/3*(qx-ex),ey+2/3*(qy-ey)];
+        out.push({c:"C",p:[...c1,...c2,ex,ey]});
+        lastQ=[qx,qy];lastC=[c2[0],c2[1]];x=ex;y=ey;
+      } else if(up==="T"){
+        let ex=num(),ey=num(); if(rel){ex+=x;ey+=y}
+        let q=lastQ?[2*x-lastQ[0],2*y-lastQ[1]]:[x,y];
+        let c1=[x+2/3*(q[0]-x),y+2/3*(q[1]-y)];
+        let c2=[ex+2/3*(q[0]-ex),ey+2/3*(q[1]-ey)];
+        out.push({c:"C",p:[...c1,...c2,ex,ey]});
+        lastQ=q;lastC=[c2[0],c2[1]];x=ex;y=ey;
+      } else if(up==="A"){
+        let rx=num(),ry=num(),phi=num(),laf=num(),sf=num(),ex=num(),ey=num();
+        if(rel){ex+=x;ey+=y}
+        const cubics=arcToCubics(x,y,rx,ry,phi,laf,sf,ex,ey);
+        for(const c of cubics) out.push({c:"C",p:c});
+        x=ex;y=ey;lastC=cubics.length?[cubics.at(-1)[2],cubics.at(-1)[3]]:null;lastQ=null;
+      } else throw Error("Commande non supportée: "+cmd);
+      if(i>=t.length || /[a-zA-Z]/.test(t[i])) break;
+    }
+  }
+  return out;
+}
+
+function arcToCubics(x1,y1,rx,ry,angle,large,sweep,x2,y2){
+  rx=Math.abs(rx);ry=Math.abs(ry);
+  if(!rx||!ry||(x1===x2&&y1===y2)) return [[x1,y1,x2,y2,x2,y2]];
+  const rad=angle*Math.PI/180, cos=Math.cos(rad), sin=Math.sin(rad);
+  const dx=(x1-x2)/2,dy=(y1-y2)/2;
+  let xp=cos*dx+sin*dy, yp=-sin*dx+cos*dy;
+  let lam=xp*xp/(rx*rx)+yp*yp/(ry*ry);
+  if(lam>1){let s=Math.sqrt(lam);rx*=s;ry*=s}
+  const sign=(large===sweep)?-1:1;
+  const num=Math.max(0,rx*rx*ry*ry-rx*rx*yp*yp-ry*ry*xp*xp);
+  const den=rx*rx*yp*yp+ry*ry*xp*xp;
+  const coef=sign*Math.sqrt(num/den || 0);
+  const cxp=coef*(rx*yp/ry), cyp=coef*(-ry*xp/rx);
+  const cx=cos*cxp-sin*cyp+(x1+x2)/2;
+  const cy=sin*cxp+cos*cyp+(y1+y2)/2;
+  function vang(ux,uy,vx,vy){
+    let d=(ux*vx+uy*vy)/Math.hypot(ux,uy)/Math.hypot(vx,vy);
+    d=Math.max(-1,Math.min(1,d));
+    let a=Math.acos(d); if(ux*vy-uy*vx<0)a=-a; return a;
+  }
+  const ux=(xp-cxp)/rx, uy=(yp-cyp)/ry;
+  const vx=(-xp-cxp)/rx, vy=(-yp-cyp)/ry;
+  let th1=vang(1,0,ux,uy), dth=vang(ux,uy,vx,vy);
+  if(!sweep&&dth>0)dth-=2*Math.PI;
+  if(sweep&&dth<0)dth+=2*Math.PI;
+  const n=Math.ceil(Math.abs(dth)/(Math.PI/2)), delta=dth/n, res=[];
+  for(let j=0;j<n;j++){
+    let a1=th1+j*delta,a2=a1+delta;
+    let k=4/3*Math.tan((a2-a1)/4);
+    const P=t=>[cx+rx*cos*Math.cos(t)-ry*sin*Math.sin(t),cy+rx*sin*Math.cos(t)+ry*cos*Math.sin(t)];
+    const D=t=>[-rx*cos*Math.sin(t)-ry*sin*Math.cos(t),-rx*sin*Math.sin(t)+ry*cos*Math.cos(t)];
+    let p1=P(a1),p2=P(a2),d1=D(a1),d2=D(a2);
+    res.push([p1[0]+k*d1[0],p1[1]+k*d1[1],p2[0]-k*d2[0],p2[1]-k*d2[1],p2[0],p2[1]]);
+  }
+  return res;
+}
+
+function serialize(cmds){
+  const f=n=>{
+    let v=Math.abs(n)<1e-10?0:n;
+    return (+v.toFixed(6)).toString();
+  };
+  return cmds.map(o=>o.c+(o.p?o.p.map(f).join(","):"")).join(" ");
+}
+
+function getBBoxForD(d){
+  const svg=document.createElementNS(NS,"svg");
+  svg.setAttribute("width","0");svg.setAttribute("height","0");
+  svg.style.position="absolute";svg.style.visibility="hidden";
+  const p=document.createElementNS(NS,"path");p.setAttribute("d",d);svg.appendChild(p);
+  document.body.appendChild(svg); const b=p.getBBox(); svg.remove(); return b;
+}
+
+function transform(cmds,b,cx,cy,tw,th,keep){
+  let sx=tw/b.width, sy=th/b.height;
+  if(keep){let s=Math.min(sx,sy);sx=sy=s}
+  const bx=b.x+b.width/2, by=b.y+b.height/2;
+  return cmds.map(o=>{
+    if(!o.p)return {c:o.c};
+    let p=o.p.slice();
+    for(let k=0;k<p.length;k+=2){
+      p[k]=cx+(p[k]-bx)*sx;
+      p[k+1]=cy+(p[k+1]-by)*sy;
+    }
+    return {c:o.c,p};
+  });
+}
+
+function preset50(){
+  document.getElementById("cx").value=35;
+  document.getElementById("cy").value=35;
+  document.getElementById("tw").value=30;
+  document.getElementById("th").value=30;
+  document.getElementById("status").textContent="Préréglage Icône 50×50 appliqué.";
+}
+
+function preset20(){
+  document.getElementById("cx").value=10;
+  document.getElementById("cy").value=10;
+  document.getElementById("tw").value=15;
+  document.getElementById("th").value=15;
+  document.getElementById("status").textContent="Préréglage Icône 20×20 appliqué.";
+}
+
+function convert(){
+  const status=document.getElementById("status");
+  try{
+    const raw=extractPath(document.getElementById("src").value);
+    const abs=parseToAbs(raw);
+    const normalized=serialize(abs);
+    const b=getBBoxForD(normalized);
+    if(!b.width||!b.height) throw Error("Dimensions du Path invalides.");
+    const cx=+document.getElementById("cx").value, cy=+document.getElementById("cy").value;
+    const tw=+document.getElementById("tw").value, th=+document.getElementById("th").value;
+    const out=serialize(transform(abs,b,cx,cy,tw,th,document.getElementById("keepAspect").checked));
+    document.getElementById("out").value=out.replace(/\s+/g," ").trim();
+    document.getElementById("previewPath").setAttribute("d",out);
+    status.textContent=`OK — source ${b.width.toFixed(2)} × ${b.height.toFixed(2)} → cible ${tw} × ${th}, centre ${cx},${cy}.`;
+  }catch(e){ status.textContent="Erreur : "+e.message; }
+}
+async function copyOut(){
+  const out=document.getElementById("out");
+  const v=out.value.trim();
+  const status=document.getElementById("status");
+  if(!v){
+    status.textContent="Aucun Path EBO à copier. Clique d'abord sur Convertir.";
+    return;
+  }
+  try{
+    if(navigator.clipboard && window.isSecureContext){
+      await navigator.clipboard.writeText(v);
+    }else{
+      out.focus();
+      out.select();
+      out.setSelectionRange(0, out.value.length);
+      if(!document.execCommand("copy")) throw new Error("Copie refusée");
+      window.getSelection()?.removeAllRanges();
+    }
+    status.textContent="Path EBO copié : uniquement le contenu M...Z de la zone de sortie.";
+  }catch(e){
+    out.focus();
+    out.select();
+    out.setSelectionRange(0, out.value.length);
+    status.textContent="Copie automatique bloquée par le navigateur : le Path EBO est sélectionné, fais Ctrl+C.";
+  }
+}
+</script>
+</body>
+</html>
